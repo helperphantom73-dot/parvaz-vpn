@@ -35,21 +35,39 @@ jobs:
         working-directory: src
         run: |
           mkdir -p app/libs
-          # 1. تلاش برای دریافت از مخزن خودتان (تگ core)
           if gh release download core --repo "${{ github.repository }}" --pattern libbox.aar --dir app/libs 2>/dev/null; then
             echo "libbox.aar downloaded from your repo's 'core' release."
           else
-            echo "Release 'core' not found or asset missing. Trying fallback from SagerNet/sing-box..."
-            # 2. دانلود از مخزن SagerNet/sing-box (تگ v1.14.0 به عنوان مثال)
-            FALLBACK_TAG="v1.14.0"
-            if gh release download "$FALLBACK_TAG" --repo SagerNet/sing-box --pattern "*libbox*.aar" --dir app/libs 2>/dev/null; then
-              echo "libbox.aar downloaded from SagerNet/sing-box release $FALLBACK_TAG."
+            echo "Release 'core' not found or asset missing. Trying fallback from xinggaoya/sing-box-windows-android..."
+            if git clone --depth 1 https://github.com/xinggaoya/sing-box-windows-android.git /tmp/singbox-repo 2>/dev/null && [ -f /tmp/singbox-repo/app/libs/libbox.aar ]; then
+              cp /tmp/singbox-repo/app/libs/libbox.aar app/libs/libbox.aar
+              rm -rf /tmp/singbox-repo
+              echo "libbox.aar copied from xinggaoya repository."
             else
-              echo "::error::libbox.aar not found in SagerNet/sing-box release $FALLBACK_TAG either."
-              exit 1
+              echo "Fallback repo unavailable or file missing. Building libbox.aar from SagerNet/sing-box source..."
+              SINGBOX_TAG="v1.10.0"
+              if ! git ls-remote --tags https://github.com/SagerNet/sing-box.git "refs/tags/${SINGBOX_TAG}" | grep -q "${SINGBOX_TAG}"; then
+                SINGBOX_TAG=$(gh release view --repo SagerNet/sing-box --json tagName -q .tagName)
+              fi
+              echo "SINGBOX_TAG=$SINGBOX_TAG" >> "$GITHUB_ENV"
+              echo "Building libbox.aar for sing-box tag: $SINGBOX_TAG"
+              yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+              "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.0.13004108" > /dev/null
+              export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.0.13004108"
+              go install golang.org/x/mobile/cmd/gomobile@latest
+              go install golang.org/x/mobile/cmd/gobind@latest
+              export PATH="$PATH:$(go env GOPATH)/bin"
+              git clone --depth 1 --branch "$SINGBOX_TAG" https://github.com/SagerNet/sing-box.git /tmp/sing-box
+              (
+                cd /tmp/sing-box
+                gomobile init
+                go run ./cmd/internal/build_libbox -target android
+                cp libbox.aar "$GITHUB_WORKSPACE/src/app/libs/libbox.aar"
+              )
+              rm -rf /tmp/sing-box
+              echo "libbox.aar built from source ($SINGBOX_TAG)."
             fi
           fi
-          # اطمینان از وجود فایل
           ls -la app/libs/libbox.aar
 
       - name: Seed server list into the app
@@ -61,7 +79,12 @@ jobs:
 
       - name: Install the same sing-box version (template check only)
         run: |
-          TAG=$(gh release view core --repo "${{ github.repository }}" --json name -q .name | sed -E 's/.*\((v[^)]+)\).*/\1/')
+          if TAG=$(gh release view core --repo "${{ github.repository }}" --json name -q .name 2>/dev/null | sed -E 's/.*\((v[^)]+)\).*/\1/') && [ -n "$TAG" ]; then
+            echo "sing-box tag from core release: $TAG"
+          else
+            TAG="${SINGBOX_TAG:-$(gh release view --repo SagerNet/sing-box --json tagName -q .tagName)}"
+            echo "core release not found; using fallback sing-box tag: $TAG"
+          fi
           echo "sing-box tag: $TAG"
           mkdir sb
           gh release download "$TAG" --repo SagerNet/sing-box --pattern '*linux-amd64.tar.gz' --dir sb
