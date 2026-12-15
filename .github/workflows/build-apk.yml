@@ -35,26 +35,22 @@ jobs:
         working-directory: src
         run: |
           mkdir -p app/libs
-          CORE_TAG="core"
-          if ! gh release download "$CORE_TAG" --repo "${{ github.repository }}" --pattern libbox.aar --dir app/libs; then
-            echo "Release 'core' not found by tag; searching available releases..."
-            FOUND_TAG=$(gh release list --repo "${{ github.repository }}" --limit 50 --json tagName,name --jq '.[] | select((.name | test("core"; "i")) or (.tagName | test("core"; "i"))) | .tagName' | head -n1)
-            if [ -z "$FOUND_TAG" ]; then
-              for t in $(gh release list --repo "${{ github.repository }}" --limit 50 --json tagName --jq '.[].tagName'); do
-                if gh release view "$t" --repo "${{ github.repository }}" --json assets --jq '.assets[].name' | grep -qx "libbox.aar"; then
-                  FOUND_TAG="$t"
-                  break
-                fi
-              done
-            fi
-            if [ -z "$FOUND_TAG" ]; then
-              echo "::error::No release with libbox.aar found in ${{ github.repository }}"
+          # 1. تلاش برای دریافت از مخزن خودتان (تگ core)
+          if gh release download core --repo "${{ github.repository }}" --pattern libbox.aar --dir app/libs 2>/dev/null; then
+            echo "libbox.aar downloaded from your repo's 'core' release."
+          else
+            echo "Release 'core' not found or asset missing. Trying fallback from SagerNet/sing-box..."
+            # 2. دانلود از مخزن SagerNet/sing-box (تگ v1.14.0 به عنوان مثال)
+            FALLBACK_TAG="v1.14.0"
+            if gh release download "$FALLBACK_TAG" --repo SagerNet/sing-box --pattern "*libbox*.aar" --dir app/libs 2>/dev/null; then
+              echo "libbox.aar downloaded from SagerNet/sing-box release $FALLBACK_TAG."
+            else
+              echo "::error::libbox.aar not found in SagerNet/sing-box release $FALLBACK_TAG either."
               exit 1
             fi
-            CORE_TAG="$FOUND_TAG"
-            gh release download "$CORE_TAG" --repo "${{ github.repository }}" --pattern libbox.aar --dir app/libs
           fi
-          echo "CORE_TAG=$CORE_TAG" >> "$GITHUB_ENV"
+          # اطمینان از وجود فایل
+          ls -la app/libs/libbox.aar
 
       - name: Seed server list into the app
         working-directory: src
@@ -65,7 +61,7 @@ jobs:
 
       - name: Install the same sing-box version (template check only)
         run: |
-          TAG=$(gh release view "${CORE_TAG:-core}" --repo "${{ github.repository }}" --json name -q .name | sed -E 's/.*\((v[^)]+)\).*/\1/')
+          TAG=$(gh release view core --repo "${{ github.repository }}" --json name -q .name | sed -E 's/.*\((v[^)]+)\).*/\1/')
           echo "sing-box tag: $TAG"
           mkdir sb
           gh release download "$TAG" --repo SagerNet/sing-box --pattern '*linux-amd64.tar.gz' --dir sb
