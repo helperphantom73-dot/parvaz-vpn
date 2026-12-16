@@ -112,6 +112,7 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
           target = Path("app/src/main/java/app/parvaz/ui/Screens.kt")
           if not target.exists():
@@ -125,27 +126,42 @@ jobs:
           text = target.read_text(encoding="utf-8")
           orig = text
 
-          required_import = "import androidx.compose.foundation.gestures.detectTapGestures"
+          # 1. Shorten fully-qualified call if present
+          text = text.replace(
+              "androidx.compose.foundation.gestures.detectTapGestures(",
+              "detectTapGestures(",
+          )
 
-          if "detectTapGestures" in text and required_import not in text:
-              lines = text.splitlines()
-              insert_at = 0
+          # 2. Ensure import is added right after the last existing import line
+          imp = "import androidx.compose.foundation.gestures.detectTapGestures"
+          lines = text.splitlines()
+          if imp not in text:
+              last_import = -1
+              package_line = -1
               for i, line in enumerate(lines):
-                  if line.strip().startswith("package "):
-                      insert_at = i + 1
-                      break
-              lines.insert(insert_at, required_import)
+                  s = line.strip()
+                  if s.startswith("package "):
+                      package_line = i
+                  if s.startswith("import "):
+                      last_import = i
+              if last_import != -1:
+                  lines.insert(last_import + 1, imp)
+              elif package_line != -1:
+                  lines.insert(package_line + 1, imp)
+              else:
+                  lines.insert(0, imp)
               text = "\n".join(lines) + "\n"
 
           if text != orig:
               target.write_text(text, encoding="utf-8")
-              print("Inserted detectTapGestures import successfully.")
+              print("Patched Screens.kt successfully (import added and call shortened).")
           else:
-              print("No changes needed or import already present.")
+              print("No changes needed in Screens.kt.")
 
+          # Verify
           all_lines = text.splitlines()
           print(f"--- Total lines: {len(all_lines)} ---")
-          for idx in range(max(1, 448), min(len(all_lines), 465) + 1):
+          for idx in range(max(1, 450), min(len(all_lines), 460) + 1):
               print(f"{idx}: {all_lines[idx-1]}")
           PY
 
