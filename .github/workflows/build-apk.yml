@@ -111,27 +111,63 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
-          imp = "import androidx.compose.foundation.gestures.detectTapGestures"
           targets = list(Path(".").rglob("Screens.kt"))
           if not targets:
               print("Screens.kt not found")
               raise SystemExit(0)
 
+          imports_to_ensure = [
+              "import androidx.compose.foundation.gestures.detectTapGestures",
+              "import androidx.compose.ui.input.pointer.pointerInput",
+          ]
+
           for p in targets:
               text = p.read_text(encoding="utf-8")
-              if "detectTapGestures" in text and imp not in text:
+              orig_text = text
+
+              # 1. Unwrap common wrong receiver wrappers around detectTapGestures
+              text = re.sub(
+                  r'awaitEachGesture\s*\{\s*(detectTapGestures\b[\s\S]*?)\n?\s*\}',
+                  r'\1',
+                  text,
+              )
+              text = re.sub(
+                  r'awaitPointerEventScope\s*\{\s*(detectTapGestures\b[\s\S]*?)\n?\s*\}',
+                  r'\1',
+                  text,
+              )
+              text = re.sub(
+                  r'clickable\s*\{\s*(detectTapGestures\b[\s\S]*?)\n?\s*\}',
+                  r'pointerInput(Unit) { \1 }',
+                  text,
+              )
+
+              # 2. Ensure imports exist after package declaration
+              if "detectTapGestures" in text:
                   lines = text.splitlines()
                   insert_at = 0
                   for i, line in enumerate(lines):
                       if line.strip().startswith("package "):
                           insert_at = i + 1
                           break
-                  lines.insert(insert_at, imp)
-                  p.write_text("\n".join(lines) + "\n", encoding="utf-8")
-                  print(f"Patched {p} with detectTapGestures import")
-              else:
-                  print(f"No patch needed for {p}")
+                  for imp in reversed(imports_to_ensure):
+                      if imp not in text:
+                          lines.insert(insert_at, imp)
+                  text = "\n".join(lines) + "\n"
+
+              if text != orig_text:
+                  p.write_text(text, encoding="utf-8")
+                  print(f"Patched {p}")
+
+              # 3. Print context around detectTapGestures for debugging
+              all_lines = text.splitlines()
+              for idx, line in enumerate(all_lines, 1):
+                  if "detectTapGestures" in line:
+                      print(f"--- {p}:{idx} ---")
+                      for j in range(max(0, idx - 3), min(len(all_lines), idx + 3)):
+                          print(f"{j+1}: {all_lines[j]}")
           PY
 
       - name: Ensure Compose Foundation dependency
@@ -139,31 +175,38 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
-          gradle_files = list(Path(".").rglob("build.gradle")) + list(Path(".").rglob("build.gradle.kts"))
-          if not gradle_files:
-              print("No build.gradle found")
+          app_gradle = None
+          for p in Path(".").rglob("build.gradle"):
+              if p.parent.name == "app":
+                  app_gradle = p
+                  break
+          if not app_gradle:
+              for p in Path(".").rglob("build.gradle.kts"):
+                  if p.parent.name == "app":
+                      app_gradle = p
+                      break
+
+          if not app_gradle:
+              print("app/build.gradle not found!")
               raise SystemExit(0)
 
-          dep = 'implementation("androidx.compose.foundation:foundation")'
-          for p in gradle_files:
-              text = p.read_text(encoding="utf-8")
-              if "compose.foundation" not in text and "foundation:foundation" not in text:
-                  # Add dependency inside the dependencies block
-                  if "dependencies {" in text:
-                      lines = text.splitlines()
-                      for i, line in enumerate(lines):
-                          if line.strip().startswith("dependencies {"):
-                              # Insert after the opening brace, respecting indentation
-                              indent = " " * (len(lines[i]) - len(lines[i].lstrip()) + 4)
-                              lines.insert(i + 1, indent + dep)
-                              break
-                      p.write_text("\n".join(lines) + "\n", encoding="utf-8")
-                      print(f"Added compose foundation dependency to {p}")
-                  else:
-                      print(f"No dependencies block found in {p}")
+          text = app_gradle.read_text(encoding="utf-8")
+
+          if "compose.foundation" in text or "foundation:foundation" in text:
+              print(f"Dependency already present in {app_gradle}")
+          else:
+              pattern = r'(dependencies\s*\{)'
+              def add_dep(match):
+                  return match.group(1) + '\n    implementation("androidx.compose.foundation:foundation")'
+
+              new_text, count = re.subn(pattern, add_dep, text, count=1)
+              if count > 0:
+                  app_gradle.write_text(new_text, encoding="utf-8")
+                  print(f"Added compose foundation dependency to {app_gradle}")
               else:
-                  print(f"Compose foundation dependency already present in {p}")
+                  print(f"Could not find dependencies block in {app_gradle}")
           PY
 
       - name: Build debug APK
