@@ -106,7 +106,7 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Patch Screens.kt detectTapGestures import
+      - name: Patch Screens.kt detectTapGestures usage and imports
         working-directory: src
         run: |
           python3 - <<'PY'
@@ -118,33 +118,164 @@ jobs:
               print("Screens.kt not found")
               raise SystemExit(0)
 
-          imports_to_ensure = [
+          required_imports = [
               "import androidx.compose.foundation.gestures.detectTapGestures",
               "import androidx.compose.ui.input.pointer.pointerInput",
+              "import androidx.compose.ui.geometry.Offset",
           ]
+
+          def find_matching_brace(s, open_idx):
+              depth = 0
+              in_str = None
+              escape = False
+              i = open_idx
+              while i < len(s):
+                  ch = s[i]
+                  if in_str:
+                      if escape:
+                          escape = False
+                      elif ch == '\\':
+                          escape = True
+                      elif ch == in_str:
+                          in_str = None
+                  else:
+                      if ch in ('"', "'"):
+                          in_str = ch
+                      elif ch == '{':
+                          depth += 1
+                      elif ch == '}':
+                          depth -= 1
+                          if depth == 0:
+                              return i
+                  i += 1
+              return -1
+
+          def unwrap_await_wrapper(text):
+              pattern = re.compile(r'(awaitEachGesture|awaitPointerEventScope)\s*\{')
+              changed = True
+              while changed:
+                  changed = False
+                  for m in list(pattern.finditer(text)):
+                      start = m.start()
+                      brace = m.end() - 1
+                      end = find_matching_brace(text, brace)
+                      if end == -1:
+                          continue
+                      body = text[brace+1:end]
+                      if "detectTapGestures" in body:
+                          text = text[:start] + body + text[end+1:]
+                          changed = True
+                          break
+              return text
+
+          def fix_clickable_wrappers(text):
+              out = text
+              idx = 0
+              while True:
+                  m = re.search(r'(\.?\b(?:combinedClickable|clickable)\b)', out[idx:])
+                  if not m:
+                      break
+                  match_start = idx + m.start()
+                  name_end = idx + m.end()
+                  rest = out[name_end:]
+                  m_brace = re.search(r'\{', rest)
+                  m_paren = re.search(r'\(', rest)
+                  if not m_brace:
+                      idx = name_end
+                      continue
+                  if m_paren and m_paren.start() < m_brace.start():
+                      p_start = name_end + m_paren.start()
+                      depth = 0
+                      p_end = -1
+                      for i in range(p_start, len(out)):
+                          if out[i] == '(': depth += 1
+                          elif out[i] == ')':
+                              depth -= 1
+                              if depth == 0:
+                                  p_end = i
+                                  break
+                      if p_end == -1:
+                          idx = name_end
+                          continue
+                      after_paren = out[p_end+1:]
+                      m_brace2 = re.search(r'\{', after_paren)
+                      if not m_brace2:
+                          idx = p_end + 1
+                          continue
+                      brace_start = p_end + 1 + m_brace2.start()
+                      paren_part = out[p_start:p_end+1]
+                  else:
+                      brace_start = name_end + m_brace.start()
+                      paren_part = ""
+                  brace_end = find_matching_brace(out, brace_start)
+                  if brace_end == -1:
+                      idx = brace_start + 1
+                      continue
+                  body = out[brace_start+1:brace_end]
+                  full_block = out[match_start:brace_end+1]
+                  if "detectTapGestures" in full_block:
+                      if "detectTapGestures" in body:
+                          new_mod = f".pointerInput(Unit) {{{body}}}"
+                      elif "detectTapGestures" in paren_part:
+                          dm = re.search(r'detectTapGestures\s*\(', paren_part)
+                          if dm:
+                              call_start = dm.start()
+                              depth = 0
+                              call_end = -1
+                              for i in range(call_start + dm.group(0).find('('), len(paren_part)):
+                                  if paren_part[i] == '(': depth += 1
+                                  elif paren_part[i] == ')':
+                                      depth -= 1
+                                      if depth == 0:
+                                          call_end = i
+                                          break
+                              if call_end != -1:
+                                  call = paren_part[call_start:call_end+1]
+                                  new_mod = f".pointerInput(Unit) {{{call}}}"
+                              else:
+                                  new_mod = f".pointerInput(Unit) {{{body}}}"
+                          else:
+                              new_mod = f".pointerInput(Unit) {{{body}}}"
+                      else:
+                          new_mod = f".pointerInput(Unit) {{{body}}}"
+                      if match_start > 0 and out[match_start:match_start+1] == '.':
+                          replacement = new_mod
+                      elif match_start > 0 and out[match_start-1] == '.':
+                          replacement = new_mod[1:]
+                      else:
+                          replacement = new_mod
+                      out = out[:match_start] + replacement + out[brace_end+1:]
+                      idx = match_start + len(replacement)
+                  else:
+                      idx = brace_end + 1
+              return out
+
+          def fix_onclick_detect(text):
+              out = text
+              changed = True
+              while changed:
+                  changed = False
+                  m = re.search(r'onClick\s*=\s*\{', out)
+                  if not m:
+                      break
+                  brace = m.end() - 1
+                  end = find_matching_brace(out, brace)
+                  if end == -1:
+                      break
+                  body = out[brace+1:end]
+                  if "detectTapGestures" in body:
+                      out = out[:brace+1] + " /* moved to pointerInput */ " + out[end:]
+                      changed = True
+              return out
 
           for p in targets:
               text = p.read_text(encoding="utf-8")
-              orig_text = text
+              orig = text
 
-              # 1. Unwrap common wrong receiver wrappers around detectTapGestures
-              text = re.sub(
-                  r'awaitEachGesture\s*\{\s*(detectTapGestures\b[\s\S]*?)\n?\s*\}',
-                  r'\1',
-                  text,
-              )
-              text = re.sub(
-                  r'awaitPointerEventScope\s*\{\s*(detectTapGestures\b[\s\S]*?)\n?\s*\}',
-                  r'\1',
-                  text,
-              )
-              text = re.sub(
-                  r'clickable\s*\{\s*(detectTapGestures\b[\s\S]*?)\n?\s*\}',
-                  r'pointerInput(Unit) { \1 }',
-                  text,
-              )
+              text = unwrap_await_wrapper(text)
+              text = fix_clickable_wrappers(text)
+              text = fix_onclick_detect(text)
 
-              # 2. Ensure imports exist after package declaration
               if "detectTapGestures" in text:
                   lines = text.splitlines()
                   insert_at = 0
@@ -152,21 +283,20 @@ jobs:
                       if line.strip().startswith("package "):
                           insert_at = i + 1
                           break
-                  for imp in reversed(imports_to_ensure):
+                  for imp in reversed(required_imports):
                       if imp not in text:
                           lines.insert(insert_at, imp)
                   text = "\n".join(lines) + "\n"
 
-              if text != orig_text:
+              if text != orig:
                   p.write_text(text, encoding="utf-8")
                   print(f"Patched {p}")
 
-              # 3. Print context around detectTapGestures for debugging
               all_lines = text.splitlines()
               for idx, line in enumerate(all_lines, 1):
                   if "detectTapGestures" in line:
                       print(f"--- {p}:{idx} ---")
-                      for j in range(max(0, idx - 3), min(len(all_lines), idx + 3)):
+                      for j in range(max(0, idx - 4), min(len(all_lines), idx + 4)):
                           print(f"{j+1}: {all_lines[j]}")
           PY
 
@@ -197,14 +327,17 @@ jobs:
           if "compose.foundation" in text or "foundation:foundation" in text:
               print(f"Dependency already present in {app_gradle}")
           else:
+              m = re.search(r'androidx\.compose\.ui:ui:([0-9][^"\']*)', text)
+              ver = m.group(1) if m else "1.6.8"
+              dep = 'implementation("androidx.compose.foundation:foundation")' if "compose-bom" in text else f'implementation("androidx.compose.foundation:foundation:{ver}")'
               pattern = r'(dependencies\s*\{)'
               def add_dep(match):
-                  return match.group(1) + '\n    implementation("androidx.compose.foundation:foundation")'
+                  return match.group(1) + f'\n    {dep}'
 
               new_text, count = re.subn(pattern, add_dep, text, count=1)
               if count > 0:
                   app_gradle.write_text(new_text, encoding="utf-8")
-                  print(f"Added compose foundation dependency to {app_gradle}")
+                  print(f"Added {dep} to {app_gradle}")
               else:
                   print(f"Could not find dependencies block in {app_gradle}")
           PY
