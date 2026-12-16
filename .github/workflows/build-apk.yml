@@ -134,6 +134,38 @@ jobs:
                   print(f"No patch needed for {p}")
           PY
 
+      - name: Ensure Compose Foundation dependency
+        working-directory: src
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          gradle_files = list(Path(".").rglob("build.gradle")) + list(Path(".").rglob("build.gradle.kts"))
+          if not gradle_files:
+              print("No build.gradle found")
+              raise SystemExit(0)
+
+          dep = 'implementation("androidx.compose.foundation:foundation")'
+          for p in gradle_files:
+              text = p.read_text(encoding="utf-8")
+              if "compose.foundation" not in text and "foundation:foundation" not in text:
+                  # Add dependency inside the dependencies block
+                  if "dependencies {" in text:
+                      lines = text.splitlines()
+                      for i, line in enumerate(lines):
+                          if line.strip().startswith("dependencies {"):
+                              # Insert after the opening brace, respecting indentation
+                              indent = " " * (len(lines[i]) - len(lines[i].lstrip()) + 4)
+                              lines.insert(i + 1, indent + dep)
+                              break
+                      p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                      print(f"Added compose foundation dependency to {p}")
+                  else:
+                      print(f"No dependencies block found in {p}")
+              else:
+                  print(f"Compose foundation dependency already present in {p}")
+          PY
+
       - name: Build debug APK
         working-directory: src
         run: gradle --no-daemon :app:assembleDebug -PrepoSlug="${{ github.repository }}"
