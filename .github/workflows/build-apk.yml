@@ -150,6 +150,24 @@ jobs:
                   i += 1
               return -1
 
+          def unwrap_await_wrapper(text):
+              pattern = re.compile(r'(awaitEachGesture|awaitPointerEventScope)\s*\{')
+              changed = True
+              while changed:
+                  changed = False
+                  for m in list(pattern.finditer(text)):
+                      start = m.start()
+                      brace = m.end() - 1
+                      end = find_matching_brace(text, brace)
+                      if end == -1:
+                          continue
+                      body = text[brace+1:end]
+                      if "detectTapGestures" in body:
+                          text = text[:start] + body + text[end+1:]
+                          changed = True
+                          break
+              return text
+
           def fix_clickable_wrappers(text):
               out = text
               idx = 0
@@ -209,6 +227,7 @@ jobs:
               text = p.read_text(encoding="utf-8")
               orig = text
 
+              text = unwrap_await_wrapper(text)
               text = fix_clickable_wrappers(text)
 
               if "detectTapGestures" in text:
