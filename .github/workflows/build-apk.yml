@@ -150,24 +150,6 @@ jobs:
                   i += 1
               return -1
 
-          def unwrap_await_wrapper(text):
-              pattern = re.compile(r'(awaitEachGesture|awaitPointerEventScope)\s*\{')
-              changed = True
-              while changed:
-                  changed = False
-                  for m in list(pattern.finditer(text)):
-                      start = m.start()
-                      brace = m.end() - 1
-                      end = find_matching_brace(text, brace)
-                      if end == -1:
-                          continue
-                      body = text[brace+1:end]
-                      if "detectTapGestures" in body:
-                          text = text[:start] + body + text[end+1:]
-                          changed = True
-                          break
-              return text
-
           def fix_clickable_wrappers(text):
               out = text
               idx = 0
@@ -203,10 +185,8 @@ jobs:
                           idx = p_end + 1
                           continue
                       brace_start = p_end + 1 + m_brace2.start()
-                      paren_part = out[p_start:p_end+1]
                   else:
                       brace_start = name_end + m_brace.start()
-                      paren_part = ""
                   brace_end = find_matching_brace(out, brace_start)
                   if brace_end == -1:
                       idx = brace_start + 1
@@ -214,33 +194,8 @@ jobs:
                   body = out[brace_start+1:brace_end]
                   full_block = out[match_start:brace_end+1]
                   if "detectTapGestures" in full_block:
-                      if "detectTapGestures" in body:
-                          new_mod = f".pointerInput(Unit) {{{body}}}"
-                      elif "detectTapGestures" in paren_part:
-                          dm = re.search(r'detectTapGestures\s*\(', paren_part)
-                          if dm:
-                              call_start = dm.start()
-                              depth = 0
-                              call_end = -1
-                              for i in range(call_start + dm.group(0).find('('), len(paren_part)):
-                                  if paren_part[i] == '(': depth += 1
-                                  elif paren_part[i] == ')':
-                                      depth -= 1
-                                      if depth == 0:
-                                          call_end = i
-                                          break
-                              if call_end != -1:
-                                  call = paren_part[call_start:call_end+1]
-                                  new_mod = f".pointerInput(Unit) {{{call}}}"
-                              else:
-                                  new_mod = f".pointerInput(Unit) {{{body}}}"
-                          else:
-                              new_mod = f".pointerInput(Unit) {{{body}}}"
-                      else:
-                          new_mod = f".pointerInput(Unit) {{{body}}}"
-                      if match_start > 0 and out[match_start:match_start+1] == '.':
-                          replacement = new_mod
-                      elif match_start > 0 and out[match_start-1] == '.':
+                      new_mod = f".pointerInput(Unit) {{{body}}}"
+                      if match_start > 0 and out[match_start-1] == '.':
                           replacement = new_mod[1:]
                       else:
                           replacement = new_mod
@@ -250,31 +205,11 @@ jobs:
                       idx = brace_end + 1
               return out
 
-          def fix_onclick_detect(text):
-              out = text
-              changed = True
-              while changed:
-                  changed = False
-                  m = re.search(r'onClick\s*=\s*\{', out)
-                  if not m:
-                      break
-                  brace = m.end() - 1
-                  end = find_matching_brace(out, brace)
-                  if end == -1:
-                      break
-                  body = out[brace+1:end]
-                  if "detectTapGestures" in body:
-                      out = out[:brace+1] + " /* moved to pointerInput */ " + out[end:]
-                      changed = True
-              return out
-
           for p in targets:
               text = p.read_text(encoding="utf-8")
               orig = text
 
-              text = unwrap_await_wrapper(text)
               text = fix_clickable_wrappers(text)
-              text = fix_onclick_detect(text)
 
               if "detectTapGestures" in text:
                   lines = text.splitlines()
