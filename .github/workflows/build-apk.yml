@@ -22,6 +22,7 @@ jobs:
       - name: Unpack app sources
         run: |
           test -f parvaz-app.zip || { echo "::error::parvaz-app.zip not found in repo root"; exit 1; }
+          rm -rf src
           mkdir src
           unzip -q parvaz-app.zip -d src
           ls src
@@ -111,40 +112,41 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import re
 
-          targets = list(Path(".").rglob("Screens.kt"))
-          if not targets:
-              print("Screens.kt not found")
-              raise SystemExit(0)
+          target = Path("app/src/main/java/app/parvaz/ui/Screens.kt")
+          if not target.exists():
+              candidates = list(Path(".").rglob("Screens.kt"))
+              if not candidates:
+                  print("Screens.kt not found anywhere!")
+                  raise SystemExit(1)
+              target = candidates[0]
+
+          print(f"Patching target: {target}")
+          text = target.read_text(encoding="utf-8")
+          orig = text
 
           required_import = "import androidx.compose.foundation.gestures.detectTapGestures"
 
-          for p in targets:
-              text = p.read_text(encoding="utf-8")
-              orig = text
+          if "detectTapGestures" in text and required_import not in text:
+              lines = text.splitlines()
+              insert_at = 0
+              for i, line in enumerate(lines):
+                  if line.strip().startswith("package "):
+                      insert_at = i + 1
+                      break
+              lines.insert(insert_at, required_import)
+              text = "\n".join(lines) + "\n"
 
-              if "detectTapGestures" in text:
-                  # Force-add the import if missing
-                  if required_import not in text:
-                      lines = text.splitlines()
-                      insert_at = 0
-                      for i, line in enumerate(lines):
-                          if line.strip().startswith("package "):
-                              insert_at = i + 1
-                              break
-                      lines.insert(insert_at, required_import)
-                      text = "\n".join(lines) + "\n"
+          if text != orig:
+              target.write_text(text, encoding="utf-8")
+              print("Inserted detectTapGestures import successfully.")
+          else:
+              print("No changes needed or import already present.")
 
-              if text != orig:
-                  p.write_text(text, encoding="utf-8")
-                  print(f"Patched {p} with import")
-
-              # Print line 455 context for debugging
-              all_lines = text.splitlines()
-              print(f"--- Total lines: {len(all_lines)} ---")
-              for idx in range(max(1, 450), min(len(all_lines), 462) + 1):
-                  print(f"{idx}: {all_lines[idx-1]}")
+          all_lines = text.splitlines()
+          print(f"--- Total lines: {len(all_lines)} ---")
+          for idx in range(max(1, 448), min(len(all_lines), 465) + 1):
+              print(f"{idx}: {all_lines[idx-1]}")
           PY
 
       - name: Ensure Compose Foundation dependency
@@ -155,24 +157,20 @@ jobs:
           import re
 
           app_gradle = None
-          for p in Path(".").rglob("build.gradle"):
-              if p.parent.name == "app":
+          for name in ["build.gradle.kts", "build.gradle"]:
+              p = Path("app") / name
+              if p.exists():
                   app_gradle = p
                   break
-          if not app_gradle:
-              for p in Path(".").rglob("build.gradle.kts"):
-                  if p.parent.name == "app":
-                      app_gradle = p
-                      break
 
           if not app_gradle:
-              print("app/build.gradle not found!")
+              print("app/build.gradle(.kts) not found!")
               raise SystemExit(0)
 
           text = app_gradle.read_text(encoding="utf-8")
 
           if "compose.foundation" in text or "foundation:foundation" in text:
-              print(f"Dependency already present in {app_gradle}")
+              print(f"Compose Foundation already present in {app_gradle}")
           else:
               m = re.search(r'androidx\.compose\.ui:ui:([0-9][^"\']*)', text)
               ver = m.group(1) if m else "1.6.8"
