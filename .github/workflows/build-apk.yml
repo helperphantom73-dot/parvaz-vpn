@@ -106,6 +106,34 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
+      - name: Patch Screens.kt detectTapGestures import
+        working-directory: src
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          imp = "import androidx.compose.foundation.gestures.detectTapGestures"
+          targets = list(Path(".").rglob("Screens.kt"))
+          if not targets:
+              print("Screens.kt not found")
+              raise SystemExit(0)
+
+          for p in targets:
+              text = p.read_text(encoding="utf-8")
+              if "detectTapGestures" in text and imp not in text:
+                  lines = text.splitlines()
+                  insert_at = 0
+                  for i, line in enumerate(lines):
+                      if line.strip().startswith("package "):
+                          insert_at = i + 1
+                          break
+                  lines.insert(insert_at, imp)
+                  p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                  print(f"Patched {p} with detectTapGestures import")
+              else:
+                  print(f"No patch needed for {p}")
+          PY
+
       - name: Build debug APK
         working-directory: src
         run: gradle --no-daemon :app:assembleDebug -PrepoSlug="${{ github.repository }}"
