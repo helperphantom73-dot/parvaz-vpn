@@ -118,140 +118,33 @@ jobs:
               print("Screens.kt not found")
               raise SystemExit(0)
 
-          required_imports = [
-              "import androidx.compose.foundation.gestures.detectTapGestures",
-              "import androidx.compose.ui.input.pointer.pointerInput",
-              "import androidx.compose.ui.geometry.Offset",
-          ]
-
-          def find_matching_brace(s, open_idx):
-              depth = 0
-              in_str = None
-              escape = False
-              i = open_idx
-              while i < len(s):
-                  ch = s[i]
-                  if in_str:
-                      if escape:
-                          escape = False
-                      elif ch == '\\':
-                          escape = True
-                      elif ch == in_str:
-                          in_str = None
-                  else:
-                      if ch in ('"', "'"):
-                          in_str = ch
-                      elif ch == '{':
-                          depth += 1
-                      elif ch == '}':
-                          depth -= 1
-                          if depth == 0:
-                              return i
-                  i += 1
-              return -1
-
-          def unwrap_await_wrapper(text):
-              pattern = re.compile(r'(awaitEachGesture|awaitPointerEventScope)\s*\{')
-              changed = True
-              while changed:
-                  changed = False
-                  for m in list(pattern.finditer(text)):
-                      start = m.start()
-                      brace = m.end() - 1
-                      end = find_matching_brace(text, brace)
-                      if end == -1:
-                          continue
-                      body = text[brace+1:end]
-                      if "detectTapGestures" in body:
-                          text = text[:start] + body + text[end+1:]
-                          changed = True
-                          break
-              return text
-
-          def fix_clickable_wrappers(text):
-              out = text
-              idx = 0
-              while True:
-                  m = re.search(r'(\.?\b(?:combinedClickable|clickable)\b)', out[idx:])
-                  if not m:
-                      break
-                  match_start = idx + m.start()
-                  name_end = idx + m.end()
-                  rest = out[name_end:]
-                  m_brace = re.search(r'\{', rest)
-                  m_paren = re.search(r'\(', rest)
-                  if not m_brace:
-                      idx = name_end
-                      continue
-                  if m_paren and m_paren.start() < m_brace.start():
-                      p_start = name_end + m_paren.start()
-                      depth = 0
-                      p_end = -1
-                      for i in range(p_start, len(out)):
-                          if out[i] == '(': depth += 1
-                          elif out[i] == ')':
-                              depth -= 1
-                              if depth == 0:
-                                  p_end = i
-                                  break
-                      if p_end == -1:
-                          idx = name_end
-                          continue
-                      after_paren = out[p_end+1:]
-                      m_brace2 = re.search(r'\{', after_paren)
-                      if not m_brace2:
-                          idx = p_end + 1
-                          continue
-                      brace_start = p_end + 1 + m_brace2.start()
-                  else:
-                      brace_start = name_end + m_brace.start()
-                  brace_end = find_matching_brace(out, brace_start)
-                  if brace_end == -1:
-                      idx = brace_start + 1
-                      continue
-                  body = out[brace_start+1:brace_end]
-                  full_block = out[match_start:brace_end+1]
-                  if "detectTapGestures" in full_block:
-                      new_mod = f".pointerInput(Unit) {{{body}}}"
-                      if match_start > 0 and out[match_start-1] == '.':
-                          replacement = new_mod[1:]
-                      else:
-                          replacement = new_mod
-                      out = out[:match_start] + replacement + out[brace_end+1:]
-                      idx = match_start + len(replacement)
-                  else:
-                      idx = brace_end + 1
-              return out
+          required_import = "import androidx.compose.foundation.gestures.detectTapGestures"
 
           for p in targets:
               text = p.read_text(encoding="utf-8")
               orig = text
 
-              text = unwrap_await_wrapper(text)
-              text = fix_clickable_wrappers(text)
-
               if "detectTapGestures" in text:
-                  lines = text.splitlines()
-                  insert_at = 0
-                  for i, line in enumerate(lines):
-                      if line.strip().startswith("package "):
-                          insert_at = i + 1
-                          break
-                  for imp in reversed(required_imports):
-                      if imp not in text:
-                          lines.insert(insert_at, imp)
-                  text = "\n".join(lines) + "\n"
+                  # Force-add the import if missing
+                  if required_import not in text:
+                      lines = text.splitlines()
+                      insert_at = 0
+                      for i, line in enumerate(lines):
+                          if line.strip().startswith("package "):
+                              insert_at = i + 1
+                              break
+                      lines.insert(insert_at, required_import)
+                      text = "\n".join(lines) + "\n"
 
               if text != orig:
                   p.write_text(text, encoding="utf-8")
-                  print(f"Patched {p}")
+                  print(f"Patched {p} with import")
 
+              # Print line 455 context for debugging
               all_lines = text.splitlines()
-              for idx, line in enumerate(all_lines, 1):
-                  if "detectTapGestures" in line:
-                      print(f"--- {p}:{idx} ---")
-                      for j in range(max(0, idx - 4), min(len(all_lines), idx + 4)):
-                          print(f"{j+1}: {all_lines[j]}")
+              print(f"--- Total lines: {len(all_lines)} ---")
+              for idx in range(max(1, 450), min(len(all_lines), 462) + 1):
+                  print(f"{idx}: {all_lines[idx-1]}")
           PY
 
       - name: Ensure Compose Foundation dependency
